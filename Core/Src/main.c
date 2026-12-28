@@ -21,6 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
 #include <stdint.h>
 
 /* USER CODE END Includes */
@@ -49,6 +50,10 @@ UART_HandleTypeDef huart2;
 /* USER CODE BEGIN PV */
 const uint32_t BH1750_ADDR = 0x23;
 const uint32_t SMALL_TIMEOUT = 10; //ms
+
+volatile uint8_t button_pressed = 0;
+
+uint8_t UART_BUFFER[64] = {0};
 
 /* USER CODE END PV */
 
@@ -277,6 +282,55 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+	  while(!button_pressed){
+		  __WFI();
+	  }
+	  button_pressed = 0;
+
+	  uint8_t cmd = 0x00;
+
+	  //Power on BH1750
+	  I2CSendStart(I2C1, 0);
+	  I2CSendAddress(I2C1, BH1750_ADDR, 0);
+	  I2CClearADDR(I2C1);
+	  cmd = 0x01;
+	  I2CSendPayload(I2C1, &cmd, 1, 1);
+
+	  //Reset BH1750
+	  I2CSendStart(I2C1, 0);
+	  I2CSendAddress(I2C1, BH1750_ADDR, 0);
+	  I2CClearADDR(I2C1);
+	  cmd = 0x07;
+	  I2CSendPayload(I2C1, &cmd, 1, 1);
+
+	  //Set it to Continuously H-Res Mode2
+	  I2CSendStart(I2C1, 0);
+	  I2CSendAddress(I2C1, BH1750_ADDR, 0);
+	  I2CClearADDR(I2C1);
+	  cmd = 0x11;
+	  I2CSendPayload(I2C1, &cmd, 1, 1);
+
+	  uint8_t lux_buffer[2] = {0};
+	  uint32_t check_at = 125;
+	  uint32_t start = HAL_GetTick();
+	  while(HAL_GetTick() - start < 60000) {
+		  if(HAL_GetTick() - start >= check_at) {
+			  I2CSendStart(I2C1, 0);
+			  I2CSendAddress(I2C1, BH1750_ADDR, 1);
+			  I2CRead(I2C1, lux_buffer, 2);
+
+			  uint16_t raw_lux = (lux_buffer[0] << 8) | lux_buffer[1];
+			  uint32_t lux_x10 = (raw_lux * 25 + 3) / 6;
+			  uint32_t lux_whole = lux_x10 / 10;
+			  uint8_t lux_fraction = lux_x10 % 10;
+
+			  int32_t len = snprintf((char*)UART_BUFFER, sizeof(UART_BUFFER), "Lux: %ld.%01d\r\n", lux_whole, lux_fraction);
+			  HAL_UART_Transmit(&huart1, (uint8_t*)UART_BUFFER, len, HAL_MAX_DELAY);
+			  HAL_UART_Transmit(&huart2, (uint8_t*)UART_BUFFER, len, HAL_MAX_DELAY);
+
+			  check_at += 120;
+		  }
+	  }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -438,13 +492,25 @@ static void MX_USART2_UART_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
   /* USER CODE BEGIN MX_GPIO_Init_1 */
 
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /*Configure GPIO pin : PC13 */
+  GPIO_InitStruct.Pin = GPIO_PIN_13;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
@@ -452,7 +518,11 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
+	if(GPIO_Pin == GPIO_PIN_13) {
+		button_pressed = 1;
+	}
+}
 /* USER CODE END 4 */
 
 /**
